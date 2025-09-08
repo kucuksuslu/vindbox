@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Mevcut strings.xml içeriğinizi koruyun; aşağıdaki satırı ekleyin veya güncelleyin -->
+    <string name="accessibility_service_description">
+        Vindbox erişilebilirlik servisi, uygulama içi otomatik yedekleme ve uygulama engelleme işlevlerini
+        gerçekleştirmek için kullanıcı tarafından etkinleştirildiğinde ekran içeriğine erişir. Servis yalnızca
+        kullanıcı tarafından etkinleştirildiğinde çalışır. Kişisel veriler sunuculara gönderilmeden yalnızca
+        yerel olarak işlenir; detaylar için gizlilik politikamıza bakın.
+    </string>
+</resources>

@@ -1,0 +1,113 @@
+{
+  "project_info": {
+    "project_number": "203681734094",
+    "project_id": "windbox-4b3b3",
+    "storage_bucket": "windbox-4b3b3.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:203681734094:android:485779aca34f8a00cd5f9f",
+        "android_client_info": {
+          "package_name": "com.example.vindbox"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "203681734094-7p5toakjtofa1jmermd6jqkaj7cetq0c.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDg85wjHEKCRlLqm8pHpw6G6TGieZSOXhk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "203681734094-7p5toakjtofa1jmermd6jqkaj7cetq0c.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:203681734094:android:bf8856a660428892cd5f9f",
+        "android_client_info": {
+          "package_name": "com.example.windbox"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "203681734094-067e68t54mp04kg49a11det06lpc7uhh.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.windbox",
+            "certificate_hash": "deb341698af44a743f55f95250fed4a7cbe09679"
+          }
+        },
+        {
+          "client_id": "203681734094-7p5toakjtofa1jmermd6jqkaj7cetq0c.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDg85wjHEKCRlLqm8pHpw6G6TGieZSOXhk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "203681734094-7p5toakjtofa1jmermd6jqkaj7cetq0c.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:203681734094:android:468bb8d853dd3965cd5f9f",
+        "android_client_info": {
+          "package_name": "com.vindbox.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "203681734094-0qa3lk6cgr83j9dii4f977erjpniu4l4.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.vindbox.app",
+            "certificate_hash": "303b0273fb8e86a28a645bdb58d0886a25f259f0"
+          }
+        },
+        {
+          "client_id": "203681734094-7p5toakjtofa1jmermd6jqkaj7cetq0c.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDg85wjHEKCRlLqm8pHpw6G6TGieZSOXhk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "203681734094-7p5toakjtofa1jmermd6jqkaj7cetq0c.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
