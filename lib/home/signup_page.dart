@@ -143,6 +143,8 @@ class _SignUpPageState extends State<SignUpPage> {
         'phone': normalizedPhone, // normalize edilmiş telefon kaydedildi
         'tc': tcController.text.trim(),
         'createdAt': FieldValue.serverTimestamp(),
+        'user_money': 3.0, // eklendi: başlangıç GB / bakiye
+
       });
 
       if (!mounted) return;

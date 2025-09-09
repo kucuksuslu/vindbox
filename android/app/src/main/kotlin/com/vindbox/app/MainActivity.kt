@@ -1,41 +1,44 @@
 package com.vindbox.app
 
+import android.app.NotificationManager
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import io.flutter.embedding.android.FlutterActivity
-import io.flutter.embedding.engine.FlutterEngine
-import io.flutter.plugin.common.MethodChannel
+import android.util.Log
+import android.view.Gravity
 import android.view.WindowManager
 import android.graphics.Color
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.view.Gravity
-import android.util.Log
-import com.google.firebase.firestore.FirebaseFirestore
+import androidx.core.content.ContextCompat
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Source
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.IOException
-import androidx.work.Data
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.WorkManager
-import androidx.work.ExistingWorkPolicy
-import com.amazonaws.services.s3.model.ListObjectsV2Request
-import com.amazonaws.services.s3.model.ListObjectsV2Result
-import com.amazonaws.services.s3.model.GeneratePresignedUrlRequest
-import com.amazonaws.auth.BasicAWSCredentials
-import com.amazonaws.ClientConfiguration
-import com.amazonaws.services.s3.AmazonS3Client
-import com.amazonaws.services.s3.S3ClientOptions
-import com.amazonaws.services.s3.model.PutObjectRequest
-import com.amazonaws.services.s3.model.CannedAccessControlList
-import com.amazonaws.services.s3.model.DeleteObjectRequest
 import java.util.Date
 import java.util.concurrent.TimeUnit
-import com.google.firebase.firestore.Source
-import com.google.firebase.firestore.FieldValue
-import androidx.core.content.ContextCompat
+import androidx.work.Data
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import com.amazonaws.ClientConfiguration
+import com.amazonaws.auth.BasicAWSCredentials
+import com.amazonaws.services.s3.AmazonS3Client
+import com.amazonaws.services.s3.S3ClientOptions
+import com.amazonaws.services.s3.model.CannedAccessControlList
+import com.amazonaws.services.s3.model.DeleteObjectRequest
+import com.amazonaws.services.s3.model.GeneratePresignedUrlRequest
+import com.amazonaws.services.s3.model.ListObjectsV2Request
+import com.amazonaws.services.s3.model.ListObjectsV2Result
+import com.amazonaws.services.s3.model.PutObjectRequest
 
 class MainActivity : FlutterActivity() {
     private val CHANNEL = "wasabi_upload"
@@ -44,6 +47,12 @@ class MainActivity : FlutterActivity() {
     // Wasabi S3 (NOT: Üretimde anahtarları istemcide tutmayın)
     private val wasabiAccessKey = "4F3JQZ3OVHNL2IVZP0Z9"
     private val wasabiSecretKey = "GX3wOLFMdGXkGas8bD01XVrC4wBhCZZ1XoRRJ7cB"
+
+    // Admin UID listesi (güvenlik: gerçek uygulamada sunucu tarafında doğrulama daha iyidir)
+    private val adminUids = setOf(
+        "senin_admin_uid_1",
+        "senin_admin_uid_2"
+    )
 
     // Bölgeniz us-east-1 değilse endpoint ve signer region'ı değiştirin (ör: eu-central-1)
     private val wasabiRegion = "us-east-2"
@@ -70,6 +79,24 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Ensure Firebase initialized early so messaging service and token logic work
+        try {
+            FirebaseApp.initializeApp(this)
+        } catch (t: Throwable) {
+            Log.w("MainActivity", "FirebaseApp.initializeApp threw: ${t.message}")
+        }
+
+        // Ensure a notification channel exists (harmless if already created)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val channelId = MyFirebaseMessagingService.CHANNEL_ID
+            val channel = android.app.NotificationChannel(channelId, "Vindbox notifications", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Notifications for Vindbox"
+            }
+            nm.createNotificationChannel(channel)
+        }
+
         loadOverlayConfig()
         loadScheduledContactsFromFirestore()
         // İzinler uygulama içinde (Flutter sayfasında) verilecek; burada sadece hazırsa servisi başlat.
@@ -273,6 +300,11 @@ class MainActivity : FlutterActivity() {
         } finally {
             systemOverlayView = null
         }
+    }
+
+    // ------------- KULLANICI ADMIN KONTROLÜ -------------
+    private fun isAdmin(userId: String?): Boolean {
+        return userId != null && adminUids.contains(userId)
     }
 
     // ------------- KREDI (user_money) YARDIMCILARI -------------
@@ -528,10 +560,6 @@ class MainActivity : FlutterActivity() {
                             result.error("PARAM_ERROR", "Eksik userId veya fileName", null)
                         }
                     }
-
-                    // Tüm fotoğrafları göster: 'all' true ise bucket içindeki TÜM anahtarları getir.
-                    // Aksi halde sadece userId/ prefix altındakileri getir.
-                    // Bu yöntemde KENDİ pagination'ımız var (ListObjectsV2 NextContinuationToken).
                     "listBackupFiles" -> {
                         val userId = call.argument<String>("userId") ?: ""
                         val showAll = call.argument<Boolean>("all") ?: false
@@ -541,10 +569,12 @@ class MainActivity : FlutterActivity() {
                                 val s3Client = createS3Client()
 
                                 // Prefix belirleme
+                                val isUserAdmin = isAdmin(userId)
                                 val prefix = when {
-                                    showAll -> "" // hepsi
+                                    showAll && isUserAdmin -> ""
                                     !explicitPrefix.isNullOrEmpty() -> explicitPrefix
-                                    else -> if (userId.isNotEmpty()) "$userId/" else ""
+                                    userId.isNotEmpty() -> "$userId/"
+                                    else -> "___no_user___/" // Böyle bir klasör yoksa hiçbir şey gelmez
                                 }
 
                                 val items = mutableListOf<Map<String, Any>>()
@@ -619,7 +649,7 @@ class MainActivity : FlutterActivity() {
                             result.error("PARAM_ERROR", "Eksik userId veya fileName", null)
                         }
                     }
-                    "scheduleDailyBackup" -> {
+                      "scheduleDailyBackup" -> {
                         val hour = call.argument<Int>("hour") ?: 2
                         val minute = call.argument<Int>("minute") ?: 0
                         val userId = call.argument<String>("userId") ?: ""

@@ -1,12 +1,11 @@
 // NOTE: Replace your existing file with this updated version.
-// Kept most logic intact, replaced multiple card widgets with a reusable NeonCard.
-// Changed Rüzgarnet flow: the button always shows the same label "Rüzgarnet Müşterisiyim! 20GB Hediye Al".
-// If the user is already marked as customer, clicking the button will show a popup "Hediye kullanıldı".
-// If not, the usual _customerCheckDialog runs and may grant the gift.
+// Added NeonStarButton used for the "Rüzgarnet Müşterisiyim! 20GB Hediye Al" button.
+// The NeonStarButton draws a neon ring and rotating stars around the pill button.
 
 import 'dart:io';
 import 'dart:convert';
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -16,7 +15,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:in_app_purchase/in_app_purchase.dart';
 import 'package:http/http.dart' as http;
 import 'purchase_dialog.dart';
-
+import 'NeonSnakeBorder.dart';
 /// Shared neon gradient (used by neon-style cards)
 const LinearGradient neonGradient = LinearGradient(
   begin: Alignment.centerLeft,
@@ -1209,42 +1208,50 @@ Future<void> _ensureUserDocHasUserMoney(String uid) async {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               // --- GIFT BUTTON : moved to the top as requested ---
-              Container(
-                margin: const EdgeInsets.symmetric(vertical: 2),
-                child: ElevatedButton.icon(
-                  icon: const Icon(Icons.card_giftcard),
-                  label: const Text('Rüzgarnet Müşterisiyim! 20GB Hediye Al'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.green,
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(40)),
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 0),
+     NeonSnakeBorder(
+  colors: const [Color(0xFF34E89E), Color(0xFF00C29A)],
+  strokeWidth: 3.0,
+  cornerRadius: 40.0,
+  headFraction: 0.14,
+  segmentFraction: 0.06,
+  headThickness: 6.0,
+  duration: const Duration(seconds: 3),
+  child: SizedBox(
+    height: 55, // artırsanız border'ın kırpılmasını engellersiniz
+    child: ElevatedButton.icon(
+      icon: const Icon(Icons.card_giftcard),
+      label: const Text('Rüzgarnet Müşterisiyim! 20GB Hediye Al'),
+      style: ElevatedButton.styleFrom(
+        backgroundColor: const Color(0xFF062031),
+        foregroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(40)),
+        padding: const EdgeInsets.symmetric(horizontal: 18),
+        elevation: 6,
+      ),
+      onPressed: _isCustomerCheckLoading
+          ? null
+          : () {
+              if (_isRuzgarnetCustomer) {
+                showDialog(
+                  context: context,
+                  barrierColor: Colors.black54,
+                  builder: (dctx) => AlertDialog(
+                    title: const Text("Hediye Kullanıldı"),
+                    content: const Text("Bu hesap için hediye zaten kullanılmış."),
+                    actions: [
+                      TextButton(onPressed: () => Navigator.of(dctx).pop(), child: const Text("Tamam")),
+                    ],
                   ),
-                  onPressed: _isCustomerCheckLoading
-                      ? null
-                      : () {
-                          if (_isRuzgarnetCustomer) {
-                            // Already marked as customer (or gift used) — show popup
-                            showDialog(
-                              context: context,
-                              barrierColor: Colors.black54,
-                              builder: (dctx) => AlertDialog(
-                                title: const Text("Hediye Kullanıldı"),
-                                content: const Text("Bu hesap için hediye zaten kullanılmış."),
-                                actions: [
-                                  TextButton(onPressed: () => Navigator.of(dctx).pop(), child: const Text("Tamam")),
-                                ],
-                              ),
-                            );
-                            return;
-                          }
-                          // otherwise open the dialog flow
-                          _customerCheckDialog();
-                        },
-                ),
-              ),
+                );
+                return;
+              }
+              _customerCheckDialog();
+            },
+    ),
+  ),
+),
 
-              const SizedBox(height: 4),
+             
 
               // USER MONEY CARD (neon style unified)
               StreamBuilder<DocumentSnapshot>(
@@ -1393,57 +1400,61 @@ shape: RoundedRectangleBorder(
               const SizedBox(height: 8),
 
               // Contacts scheduling card
-              NeonCard(
-                dateText: '',
-                title: "Otomatik Günlük Rehber Yedekleme",
-                subtitle: _scheduledContactsBackupTime == null ? "Henüz zamanlanmadı" : "Günlük: ${_scheduledContactsBackupTime!.hour.toString().padLeft(2, '0')}:${_scheduledContactsBackupTime!.minute.toString().padLeft(2, '0')}",
-                icon: Icons.contacts_rounded,
-                topGradient: LinearGradient(colors: [accentGreen.withOpacity(0.9), accentGreen.withOpacity(0.6)]),
-                shadowColor: shadowColor,
-          rightAction: Column(
-  mainAxisSize: MainAxisSize.min,
-  children: [
-    ElevatedButton(
-      onPressed: _isBackupScheduling ? null : _pickBackupTime,
-      style: ElevatedButton.styleFrom(
-        minimumSize: const Size(48, 26),
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        backgroundColor: Colors.white,
-        foregroundColor: Colors.black,
-shape: RoundedRectangleBorder(
-  borderRadius: BorderRadius.circular(20),
-  side: BorderSide(color: accentGreen, width: 2.0),
-),        elevation: 0,
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        visualDensity: const VisualDensity(vertical: -2), // buraya eklendi
+ // Replace the Contacts scheduling NeonCard rightAction block with this corrected code.
+NeonCard(
+  dateText: '',
+  title: "Otomatik Günlük Rehber Yedekleme",
+  subtitle: _scheduledContactsBackupTime == null
+      ? "Henüz zamanlanmadı"
+      : "Günlük: ${_scheduledContactsBackupTime!.hour.toString().padLeft(2, '0')}:${_scheduledContactsBackupTime!.minute.toString().padLeft(2, '0')}",
+  icon: Icons.contacts_rounded,
+  topGradient: LinearGradient(colors: [accentGreen.withOpacity(0.9), accentGreen.withOpacity(0.6)]),
+  shadowColor: shadowColor,
+  rightAction: Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      ElevatedButton(
+        onPressed: _isContactsBackupScheduling ? null : _pickContactsBackupTime,
+        style: ElevatedButton.styleFrom(
+          minimumSize: const Size(48, 26),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          backgroundColor: Colors.white,
+          foregroundColor: Colors.black,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+            side: BorderSide(color: accentGreen, width: 2.0),
+          ),
+          elevation: 0,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          visualDensity: const VisualDensity(vertical: -2),
+        ),
+        child: Text(
+          _scheduledContactsBackupTime == null ? "Zamanla" : "Değiştir",
+          style: const TextStyle(fontSize: 14),
+        ),
       ),
-      child: Text(
-        _scheduledBackupTime == null ? "Zamanla" : "Değiştir",
-        style: const TextStyle(fontSize: 14),
-      ),
-    ),
 
-    const SizedBox(height: 6),
+      const SizedBox(height: 6),
 
-    OutlinedButton(
-      onPressed: (_scheduledBackupTime != null && !_isBackupScheduling) ? _cancelScheduledBackup : null,
-      style: OutlinedButton.styleFrom(
-        minimumSize: const Size(48, 26),
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        side: BorderSide(color: Colors.red.shade300, width: 1.2),
-        foregroundColor: Colors.red,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        visualDensity: const VisualDensity(vertical: -2), // buraya eklendi
+      OutlinedButton(
+        onPressed: (_scheduledContactsBackupTime != null && !_isContactsBackupScheduling) ? _cancelScheduledContactsBackup : null,
+        style: OutlinedButton.styleFrom(
+          minimumSize: const Size(48, 26),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          side: BorderSide(color: Colors.red.shade300, width: 1.2),
+          foregroundColor: Colors.red,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          visualDensity: const VisualDensity(vertical: -2),
+        ),
+        child: const Text(
+          "İptal",
+          style: TextStyle(fontSize: 14, color: Colors.red, fontWeight: FontWeight.w600),
+        ),
       ),
-      child: const Text(
-        "İptal",
-        style: TextStyle(fontSize: 14, color: Colors.red, fontWeight: FontWeight.w600),
-      ),
-    ),
-  ],
+    ],
+  ),
 ),
-              ),
 
               // ekstra alt boşluk (taşmayı engellemek için)
               const SizedBox(height: 24),
@@ -1460,6 +1471,205 @@ shape: RoundedRectangleBorder(
 // ---------------- Helpers & Widgets ----------------
 
 double truncateTo2(double v) => (v * 100).truncateToDouble() / 100;
+
+/// NeonStarButton: pill button with neon ring and rotating stars around it.
+class NeonStarButton extends StatefulWidget {
+  final String label;
+  final IconData? icon;
+  final VoidCallback? onPressed;
+  final bool enabled;
+  final double height;
+  final Color ringColor;
+  final Color starColor;
+  final Duration duration;
+
+  const NeonStarButton({
+    Key? key,
+    required this.label,
+    this.icon,
+    this.onPressed,
+    this.enabled = true,
+    this.height = 50,
+    this.ringColor = const Color(0xFF33A8FF),
+    this.starColor = const Color(0xFFFFF176),
+    this.duration = const Duration(seconds: 5),
+  }) : super(key: key);
+
+  @override
+  State<NeonStarButton> createState() => _NeonStarButtonState();
+}
+
+class _NeonStarButtonState extends State<NeonStarButton> with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+  late final Animation<double> _angleAnim;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(vsync: this, duration: widget.duration)..repeat();
+    _angleAnim = Tween<double>(begin: 0, end: 2 * math.pi).animate(CurvedAnimation(parent: _controller, curve: Curves.linear));
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(builder: (context, constraints) {
+      final width = constraints.maxWidth.isFinite && constraints.maxWidth > 0 ? constraints.maxWidth : 320.0;
+      final height = widget.height;
+      return SizedBox(
+        width: width,
+        height: height + 30, // room for ring & stars
+        child: AnimatedBuilder(
+          animation: _angleAnim,
+          builder: (context, _) {
+            return Stack(
+              alignment: Alignment.center,
+              children: [
+                CustomPaint(
+                  size: Size(width, height + 30),
+                  painter: _NeonStarPainter(
+                    angle: _angleAnim.value,
+                    ringColor: widget.ringColor,
+                    starColor: widget.starColor,
+                    starCount: 10,
+                    glow: true,
+                  ),
+                ),
+                Positioned(
+                  top: 15,
+                  child: SizedBox(
+                    width: width - 36,
+                    height: height,
+                    child: ElevatedButton.icon(
+                      icon: widget.icon != null ? Icon(widget.icon, size: 20) : const SizedBox.shrink(),
+                      label: Text(
+                        widget.label,
+                        style: const TextStyle(fontWeight: FontWeight.w800),
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: widget.enabled ? const Color(0xFF062031) : Colors.grey.shade800,
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(40)),
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                        elevation: 8,
+                        shadowColor: widget.ringColor.withOpacity(0.6),
+                      ),
+                      onPressed: widget.enabled ? widget.onPressed : null,
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      );
+    });
+  }
+}
+
+class _NeonStarPainter extends CustomPainter {
+  final double angle;
+  final Color ringColor;
+  final Color starColor;
+  final int starCount;
+  final bool glow;
+
+  _NeonStarPainter({
+    required this.angle,
+    required this.ringColor,
+    required this.starColor,
+    this.starCount = 8,
+    this.glow = true,
+  });
+
+  Path _starPath(Offset center, double outerR, double innerR, int points) {
+    final Path path = Path();
+    final double step = math.pi / points;
+    for (int i = 0; i < points * 2; i++) {
+      final double r = (i % 2 == 0) ? outerR : innerR;
+      final double a = i * step - math.pi / 2;
+      final Offset p = Offset(center.dx + r * math.cos(a), center.dy + r * math.sin(a));
+      if (i == 0) {
+        path.moveTo(p.dx, p.dy);
+      } else {
+        path.lineTo(p.dx, p.dy);
+      }
+    }
+    path.close();
+    return path;
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final cx = size.width / 2;
+    final cy = (size.height) / 2 + 2;
+    final rx = (size.width - 72) / 2;
+    final ry = (size.height - 72) / 2;
+    final r = math.min(rx, ry);
+
+    // Neon ring
+    final ringPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 6
+      ..shader = RadialGradient(
+        colors: [ringColor.withOpacity(0.18), ringColor.withOpacity(0.06)],
+      ).createShader(Rect.fromCircle(center: Offset(cx, cy), radius: r + 8))
+      ..maskFilter = glow ? const MaskFilter.blur(BlurStyle.normal, 10) : null
+      ..strokeCap = StrokeCap.round;
+
+    canvas.drawCircle(Offset(cx, cy), r + 6, ringPaint);
+
+    // Inner subtle halo
+    final halo = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2
+      ..color = ringColor.withOpacity(0.25)
+      ..maskFilter = glow ? const MaskFilter.blur(BlurStyle.normal, 6) : null;
+    canvas.drawCircle(Offset(cx, cy), r + 2, halo);
+
+    // Draw rotating stars
+    final starPaint = Paint()
+      ..style = PaintingStyle.fill
+      ..shader = RadialGradient(
+        colors: [Colors.white, starColor.withOpacity(0.95)],
+      ).createShader(Rect.fromCircle(center: Offset(cx, cy), radius: 12));
+
+    final starGlow = Paint()
+      ..style = PaintingStyle.fill
+      ..color = starColor.withOpacity(0.28)
+      ..maskFilter = glow ? const MaskFilter.blur(BlurStyle.normal, 8) : null;
+
+    for (int i = 0; i < starCount; i++) {
+      final double pct = i / starCount;
+      final double a = angle + pct * 2 * math.pi;
+      // radius offset to give a slightly elliptical orbit
+      final double px = cx + (r + 10) * math.cos(a) * 1.0;
+      final double py = cy + (r + 10) * math.sin(a) * 0.8;
+      final double starOuter = 6.0 + (math.sin(angle * 3 + i) + 1.0) * 1.8; // slight pulsate
+      final double starInner = starOuter * 0.45;
+      final path = _starPath(Offset(px, py), starOuter, starInner, 5);
+      // draw glow under star
+      canvas.drawPath(path.shift(const Offset(0, 0)), starGlow);
+      // tint based on position to create twinkle
+      final double tw = (0.6 + 0.4 * (0.5 + 0.5 * math.sin(angle * 2 + i))).clamp(0.2, 1.0);
+      final Paint p = Paint()
+        ..style = PaintingStyle.fill
+        ..color = Color.lerp(Colors.white, starColor, 0.6)!.withOpacity(tw)
+        ..maskFilter = glow ? const MaskFilter.blur(BlurStyle.normal, 4) : null;
+      canvas.drawPath(path, p);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _NeonStarPainter old) {
+    return old.angle != angle || old.ringColor != ringColor || old.starColor != starColor;
+  }
+}
 
 /// Reusable Neon card widget matching the design in the screenshot.
 /// - Top gradient band with optional dateText and title

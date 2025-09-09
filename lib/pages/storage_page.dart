@@ -1,6 +1,7 @@
-// StoragePage with explicit permission UI and fixed error mapping for uploads.
-// - Shows correct error messages based on PlatformException.code (NO_CREDITS, AUTH_ERROR, etc.)
-// - Keeps your existing upload and bulk upload logic intact.
+// StoragePage with paginated lazy-loading of device images.
+// - Initially loads last 30 images, then loads more as the user scrolls.
+// - Groups images by month for display (keeps your existing UI).
+// - Fast incremental loading to avoid fetching entire gallery at once.
 
 import 'dart:io';
 import 'dart:typed_data';
@@ -37,6 +38,10 @@ class StoragePage extends StatefulWidget {
 }
 
 class _StoragePageState extends State<StoragePage> {
+  // Flat list used for incremental loading
+  final List<AssetEntity> _allImages = [];
+
+  // Grouped display by month
   Map<String, List<AssetEntity>> _imagesByMonth = {};
   AssetEntity? _selectedImage;
   File? _selectedFile;
@@ -59,6 +64,15 @@ class _StoragePageState extends State<StoragePage> {
   PermissionState? _permissionState;
   bool _checkingPermission = true;
 
+  // Pagination state
+  int _currentPage = 0;
+  final int _pageSize = 30; // initially load 30, then more pages
+  bool _hasMore = true;
+  bool _isLoadingMore = false;
+
+  // Scroll controller for images list (to detect near-bottom)
+  late final ScrollController _listScrollController;
+
   static const platform = MethodChannel('wasabi_upload');
   String? _userId;
   bool _localeInitialized = false;
@@ -66,7 +80,15 @@ class _StoragePageState extends State<StoragePage> {
   @override
   void initState() {
     super.initState();
+    _listScrollController = ScrollController()..addListener(_onScroll);
     _initializeLocaleAndLoad();
+  }
+
+  @override
+  void dispose() {
+    _listScrollController.removeListener(_onScroll);
+    _listScrollController.dispose();
+    super.dispose();
   }
 
   Future<void> _initializeLocaleAndLoad() async {
@@ -99,7 +121,7 @@ class _StoragePageState extends State<StoragePage> {
     });
 
     if (ps.isAuth) {
-      await _loadAllImages();
+      await _loadInitialImages(); // değişiklik: paginated initial load
       await _loadStorageUsed();
     }
   }
@@ -111,7 +133,7 @@ class _StoragePageState extends State<StoragePage> {
       _permissionState = ps;
     });
     if (ps.isAuth) {
-      await _loadAllImages();
+      await _loadInitialImages();
       await _loadStorageUsed();
     }
   }
@@ -124,52 +146,114 @@ class _StoragePageState extends State<StoragePage> {
   // Sınırlı erişim (Limited) ise daha fazla fotoğraf seçtir
   Future<void> _selectMoreAssets() async {
     await PhotoManager.presentLimited();
-    // Limited seçimi güncellenince tekrar yükle
-    await _loadAllImages();
+    // Limited seçimi güncellenince tekrar başla (yeni izin seti ile)
+    await _loadInitialImages();
   }
 
-  Future<void> _loadAllImages() async {
-    // İzin yoksa devam etme
+  // Yeni: initial paged load (clears previous state)
+  Future<void> _loadInitialImages() async {
     if (!(_permissionState?.isAuth ?? false)) {
       setState(() {
         _uploadError = "Galeri izni verilmedi!";
+        _allImages.clear();
         _imagesByMonth = {};
+        _hasMore = false;
+        _currentPage = 0;
       });
       return;
     }
 
+    setState(() {
+      _allImages.clear();
+      _imagesByMonth = {};
+      _currentPage = 0;
+      _hasMore = true;
+    });
+
+    await _loadMoreImages();
+  }
+
+  // Yeni: load next page of images
+Future<void> _loadMoreImages() async {
+  if (!_hasMore || _isLoadingMore) return;
+
+  setState(() {
+    _isLoadingMore = true;
+    _uploadError = null;
+  });
+
+  try {
     final albums = await PhotoManager.getAssetPathList(
       type: RequestType.image,
-      onlyAll: true,
+      onlyAll: false,
     );
-    if (albums.isNotEmpty) {
-      final allImages = <AssetEntity>[];
-      int page = 0;
-      const int size = 100;
-      while (true) {
-        final imagesPage = await albums[0].getAssetListPaged(page: page, size: size);
-        if (imagesPage.isEmpty) break;
-        allImages.addAll(imagesPage);
-        if (imagesPage.length < size) break;
-        page++;
-      }
 
-      final grouped = <String, List<AssetEntity>>{};
-      for (final image in allImages) {
-        final dt = image.createDateTime;
-        final monthKey = toTurkishMonthYear(dt);
-        grouped.putIfAbsent(monthKey, () => []).add(image);
-      }
+    if (albums.isEmpty) {
       setState(() {
-        _imagesByMonth = grouped;
-        _uploadError = null;
+        _hasMore = false;
+        _isLoadingMore = false;
+        if (_allImages.isEmpty) _uploadError = "Galeride resim bulunamadı!";
       });
-    } else {
+      return;
+    }
+
+    // "All" albümünü tercih et
+    AssetPathEntity album = albums.firstWhere((a) => a.isAll, orElse: () => albums.first);
+
+    if (_permissionState == PermissionState.limited) {
       setState(() {
-        _uploadError = "Galeride resim bulunamadı!";
-        _imagesByMonth = {};
+        _uploadError = "Sınırlı erişim: sadece seçilen fotoğraflar gösteriliyor. 'Daha Fazla Fotoğraf Seç' ile artırabilirsiniz.";
       });
     }
+
+    // <-- ÖNEMLİ DÜZELTME: assetCount yerine assetCountAsync kullanılıyor
+    final totalCount = await album.assetCountAsync;
+
+    final page = _currentPage;
+    final imagesPage = await album.getAssetListPaged(page: page, size: _pageSize);
+
+    if (imagesPage.isEmpty) {
+      setState(() {
+        _hasMore = false;
+        _isLoadingMore = false;
+      });
+      return;
+    }
+
+    _allImages.addAll(imagesPage);
+    _groupImagesByMonth(_allImages);
+
+    setState(() {
+      _currentPage++;
+      if (totalCount > 0) {
+        _hasMore = _allImages.length < totalCount;
+      } else {
+        if (imagesPage.length < _pageSize) _hasMore = false;
+      }
+    });
+  } catch (e) {
+    setState(() {
+      _uploadError = "Galerilerden yüklenirken hata: $e";
+    });
+  } finally {
+    if (mounted) {
+      setState(() {
+        _isLoadingMore = false;
+      });
+    }
+  }
+}
+  // Group a flat list of assets by month (keeps order)
+  void _groupImagesByMonth(List<AssetEntity> flatList) {
+    final grouped = <String, List<AssetEntity>>{};
+    for (final image in flatList) {
+      final dt = image.createDateTime;
+      final monthKey = toTurkishMonthYear(dt);
+      grouped.putIfAbsent(monthKey, () => []).add(image);
+    }
+    setState(() {
+      _imagesByMonth = grouped;
+    });
   }
 
   String toTurkishMonthYear(DateTime dt) {
@@ -213,10 +297,9 @@ class _StoragePageState extends State<StoragePage> {
     });
 
     try {
-      // fileName server tarafında zaten userId altında oluşturuluyor; yine de gönderiyoruz (opsiyonel)
       final result = await platform.invokeMethod('uploadToWasabi', {
         'filePath': _selectedFile!.path,
-        'userId': _userId, // ÖNEMLİ: Android artık mümkünse bu userId'yi kullanacak
+        'userId': _userId,
       });
 
       final uploadedBytes = await _selectedFile!.length();
@@ -226,7 +309,6 @@ class _StoragePageState extends State<StoragePage> {
         _uploadedUrl = result as String?;
       });
     } on PlatformException catch (e) {
-      // Hata koduna göre net mesaj
       String msg;
       switch (e.code) {
         case 'NO_CREDITS':
@@ -262,92 +344,185 @@ class _StoragePageState extends State<StoragePage> {
       }
     }
   }
+// Replace only the _bulkUpload() function in your StoragePage state with this implementation.
 
-  Future<void> _bulkUpload() async {
-    if (_userId == null || _imagesByMonth.isEmpty) return;
+Future<void> _bulkUpload() async {
+  if (_userId == null) return;
+  if (_isBulkUploading) return;
+
+  setState(() {
+    _isBulkUploading = true;
+    _bulkCancelled = false;
+    _cancelBulk = false;
+    _bulkProgress = 0;
+    _bulkTotal = 0;
+    _bulkUploadedBytes = 0;
+    _bulkUploadedGB = 0.0;
+    _uploadError = null;
+  });
+
+  try {
+    // get "All" album
+    final albums = await PhotoManager.getAssetPathList(type: RequestType.image, onlyAll: false);
+    if (albums.isEmpty) {
+      setState(() {
+        _uploadError = "Galeride resim bulunamadı.";
+        _isBulkUploading = false;
+      });
+      return;
+    }
+    final album = albums.firstWhere((a) => a.isAll, orElse: () => albums.first);
+
+    // if limited permission, abort with message (or call presentLimited to let user pick more)
+    if (_permissionState == PermissionState.limited) {
+      setState(() {
+        _uploadError = "Sınırlı erişim: tüm fotoğraflar yüklenemez. 'Daha Fazla Fotoğraf Seç' ile izinleri genişletin.";
+        _isBulkUploading = false;
+      });
+      return;
+    }
+
+    final totalCount = await album.assetCountAsync;
+    if (totalCount == 0) {
+      setState(() {
+        _uploadError = "Galeride resim bulunamadı.";
+        _isBulkUploading = false;
+      });
+      return;
+    }
+
+    // prepare paging
+    final int pageSize = _pageSize;
+    final int totalPages = (totalCount + pageSize - 1) ~/ pageSize;
     setState(() {
-      _isBulkUploading = true;
-      _bulkCancelled = false;
-      _cancelBulk = false;
-      _bulkProgress = 0;
-      _bulkTotal = _imagesByMonth.values.fold(0, (sum, list) => sum + list.length);
-      _bulkUploadedBytes = 0;
-      _uploadError = null;
+      _bulkTotal = totalCount;
     });
 
-    try {
-      outerLoop:
-      for (final images in _imagesByMonth.values) {
-        for (final image in images) {
-          if (_cancelBulk) {
+    int uploadedCount = 0;
+    int uploadedBytes = 0;
+
+    // iterate pages, upload as we go (don't modify _allImages)
+    outer:
+    for (int page = 0; page < totalPages; page++) {
+      if (_cancelBulk) {
+        setState(() {
+          _bulkCancelled = true;
+        });
+        break outer;
+      }
+
+      final List<AssetEntity> pageAssets = await album.getAssetListPaged(page: page, size: pageSize);
+      if (pageAssets.isEmpty) continue;
+
+      for (final asset in pageAssets) {
+        if (_cancelBulk) {
+          setState(() {
             _bulkCancelled = true;
-            break outerLoop;
-          }
-          final file = await image.file;
-          if (file != null) {
-            try {
-              await platform.invokeMethod('uploadToWasabi', {
-                'filePath': file.path,
-                'userId': _userId, // aynı düzeltme burada da
+          });
+          break outer;
+        }
+
+        try {
+          final file = await asset.file;
+          if (file == null) {
+            // skip if can't resolve file
+            uploadedCount++;
+            if (mounted) {
+              setState(() {
+                _bulkProgress = uploadedCount;
               });
-              final fileBytes = await file.length();
-              _bulkUploadedBytes += fileBytes;
-              if (mounted) {
-                setState(() {
-                  _bulkUploadedGB = _bulkUploadedBytes / (1024 * 1024 * 1024);
-                });
-              }
-            } on PlatformException catch (e) {
-              if (mounted) {
-                setState(() {
-                  _uploadError = "Bazı dosyalar yüklenemedi. (${e.code}: ${e.message})";
-                });
-              }
-            } catch (e) {
-              if (mounted) {
-                setState(() {
-                  _uploadError = "Bazı dosyalar yüklenemedi. $e";
-                });
-              }
+            }
+            continue;
+          }
+
+          // perform upload via native method; this may throw PlatformException
+          try {
+            await platform.invokeMethod('uploadToWasabi', {
+              'filePath': file.path,
+              'userId': _userId,
+            });
+            final len = await file.length();
+            uploadedBytes += len;
+            if (mounted) {
+              setState(() {
+                _bulkUploadedBytes = uploadedBytes;
+                _bulkUploadedGB = _bulkUploadedBytes / (1024 * 1024 * 1024);
+              });
+            }
+          } on PlatformException catch (e) {
+            // record error but continue with other files
+            if (mounted) {
+              setState(() {
+                _uploadError = "Bazı dosyalar yüklenemedi. (${e.code}: ${e.message})";
+              });
+            }
+          } catch (e) {
+            if (mounted) {
+              setState(() {
+                _uploadError = "Bazı dosyalar yüklenemedi: $e";
+              });
             }
           }
+        } catch (e) {
+          // asset.file threw
           if (mounted) {
             setState(() {
-              _bulkProgress++;
+              _uploadError = "Dosya okunurken hata: $e";
+            });
+          }
+        } finally {
+          uploadedCount++;
+          if (mounted) {
+            setState(() {
+              _bulkProgress = uploadedCount;
             });
           }
         }
-      }
+      } // end pageAssets loop
+    } // end pages
 
-      await _updateStorageUsed(_bulkUploadedBytes);
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _uploadError = "Toplu yükleme hatası: $e";
-        });
-      }
-    } finally {
-      if (mounted) {
-        setState(() {
-          _isBulkUploading = false;
-          _cancelBulk = false;
-        });
-      }
-      if (_bulkCancelled && mounted) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text(
-                  "Toplu yükleme iptal edildi. Yüklenen: $_bulkProgress/$_bulkTotal (${getSizeString()})",
-                ),
-              ),
-            );
-          }
-        });
-      }
+    // once finished, update Firestore with total uploaded bytes
+    if (uploadedBytes > 0) {
+      await _updateStorageUsed(uploadedBytes);
+    }
+
+    // final UI update
+    if (mounted) {
+      setState(() {
+        if (_bulkCancelled) {
+          _uploadError = _uploadError ?? "Toplu yükleme iptal edildi.";
+        } else {
+          _uploadError = _uploadError ?? null;
+        }
+      });
+    }
+  } catch (e) {
+    if (mounted) {
+      setState(() {
+        _uploadError = "Toplu yükleme hatası: $e";
+      });
+    }
+  } finally {
+    if (mounted) {
+      setState(() {
+        _isBulkUploading = false;
+        _cancelBulk = false;
+        // restore hasMore if needed (we did not mutate it here)
+      });
+    }
+    if (_bulkCancelled && mounted) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text("Toplu yükleme iptal edildi. Yüklenen: $_bulkProgress/$_bulkTotal (${getSizeString()})"),
+            ),
+          );
+        }
+      });
     }
   }
+}
 
   void _cancelBulkUpload() {
     if (!_isBulkUploading) return;
@@ -406,6 +581,17 @@ class _StoragePageState extends State<StoragePage> {
     }
   }
 
+  // Scroll listener: when near bottom, load more
+  void _onScroll() {
+    if (!_listScrollController.hasClients) return;
+    final threshold = 200.0; // pixels from bottom to trigger
+    final maxScroll = _listScrollController.position.maxScrollExtent;
+    final current = _listScrollController.position.pixels;
+    if (maxScroll - current <= threshold) {
+      _loadMoreImages();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final Color backgroundColor = const Color(0xFFF7F9FB);
@@ -426,7 +612,6 @@ class _StoragePageState extends State<StoragePage> {
 
     // İzin verilmemişse: izin ekranı
     if (!(_permissionState?.isAuth ?? false)) {
-      // photo_manager 3.7.1: isLimited kontrolü
       final bool isLimited = _permissionState == PermissionState.limited;
 
       return Scaffold(
@@ -549,7 +734,7 @@ class _StoragePageState extends State<StoragePage> {
                           ),
                           onPressed: _isBulkUploading
                               ? (_cancelBulk ? null : _cancelBulkUpload)
-                              : (_imagesByMonth.isEmpty ? null : _bulkUpload),
+                              : (_allImages.isEmpty ? null : _bulkUpload),
                         ),
                       ),
                     ],
@@ -747,117 +932,138 @@ class _StoragePageState extends State<StoragePage> {
                     ),
                   ),
 
-                // ---- Images list ----
+                // ---- Images list (paginated) ----
                 Expanded(
                   child: _imagesByMonth.isEmpty && _uploadError == null
                       ? const Center(child: CircularProgressIndicator())
-                      : ListView(
-                          padding: EdgeInsets.zero,
-                          children: [
-                            ..._imagesByMonth.entries.map((entry) {
-                              final month = entry.key;
-                              final images = entry.value;
-                              return Padding(
-                                padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 10),
-                                child: NeonCard(
-                                  title: month,
-                                  subtitle: "${images.length} fotoğraf",
-                                  icon: Icons.calendar_month,
-                                  topGradient: orangeGradient,
-                                  borderRadius: 22,
-                                  shadowColor: shadowColor,
-                                  topBandHeight: 64,
-                                  avatarRadius: 22,
-                                  bottomHeight: null,
-                                  bottomChild: Padding(
-                                    padding: const EdgeInsets.only(top: 10, bottom: 6),
-                                    child: GridView.builder(
-                                      shrinkWrap: true,
-                                      physics: const NeverScrollableScrollPhysics(),
-                                      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                                        crossAxisCount: 4,
-                                        crossAxisSpacing: 8,
-                                        mainAxisSpacing: 10,
-                                        childAspectRatio: 1,
-                                      ),
-                                      itemCount: images.length,
-                                      itemBuilder: (context, index) {
-                                        final image = images[index];
-                                        return GestureDetector(
-                                          onTap: () => _toggleSelectImage(image),
-                                          child: FutureBuilder<Uint8List?>(
-                                            future: image.thumbnailDataWithSize(
-                                              const ThumbnailSize(200, 200),
-                                            ),
-                                            builder: (context, snapshotThumb) {
-                                              if (snapshotThumb.connectionState == ConnectionState.done &&
-                                                  snapshotThumb.hasData) {
-                                                final isSelected = _selectedImage?.id == image.id;
-                                                return AnimatedContainer(
-                                                  duration: const Duration(milliseconds: 180),
-                                                  decoration: BoxDecoration(
-                                                    border: Border.all(
-                                                      color: isSelected ? accentBlue : Colors.transparent,
-                                                      width: 3,
-                                                    ),
-                                                    borderRadius: BorderRadius.circular(14),
-                                                    boxShadow: [
-                                                      if (isSelected)
-                                                        BoxShadow(
-                                                          color: accentBlue.withOpacity(0.25),
-                                                          blurRadius: 10,
-                                                          offset: const Offset(0, 4),
-                                                        )
-                                                      else
-                                                        BoxShadow(
-                                                          color: shadowColor,
-                                                          blurRadius: 7,
-                                                          offset: const Offset(3, 4),
-                                                        ),
-                                                    ],
-                                                  ),
-                                                  child: ClipRRect(
-                                                    borderRadius: BorderRadius.circular(12),
-                                                    child: Stack(
-                                                      fit: StackFit.expand,
-                                                      children: [
-                                                        Image.memory(
-                                                          snapshotThumb.data!,
-                                                          fit: BoxFit.cover,
-                                                        ),
+                      : RefreshIndicator(
+                          onRefresh: _loadInitialImages,
+                          child: ListView(
+                            controller: _listScrollController,
+                            padding: EdgeInsets.zero,
+                            children: [
+                              ..._imagesByMonth.entries.map((entry) {
+                                final month = entry.key;
+                                final images = entry.value;
+                                return Padding(
+                                  padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 10),
+                                  child: NeonCard(
+                                    title: month,
+                                    subtitle: "${images.length} fotoğraf",
+                                    icon: Icons.calendar_month,
+                                    topGradient: orangeGradient,
+                                    borderRadius: 22,
+                                    shadowColor: shadowColor,
+                                    topBandHeight: 64,
+                                    avatarRadius: 22,
+                                    bottomHeight: null,
+                                    bottomChild: Padding(
+                                      padding: const EdgeInsets.only(top: 10, bottom: 6),
+                                      child: GridView.builder(
+                                        shrinkWrap: true,
+                                        physics: const NeverScrollableScrollPhysics(),
+                                        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                                          crossAxisCount: 4,
+                                          crossAxisSpacing: 8,
+                                          mainAxisSpacing: 10,
+                                          childAspectRatio: 1,
+                                        ),
+                                        itemCount: images.length,
+                                        itemBuilder: (context, index) {
+                                          final image = images[index];
+                                          return GestureDetector(
+                                            onTap: () => _toggleSelectImage(image),
+                                            child: FutureBuilder<Uint8List?>(
+                                              future: image.thumbnailDataWithSize(
+                                                const ThumbnailSize(200, 200),
+                                              ),
+                                              builder: (context, snapshotThumb) {
+                                                if (snapshotThumb.connectionState == ConnectionState.done &&
+                                                    snapshotThumb.hasData) {
+                                                  final isSelected = _selectedImage?.id == image.id;
+                                                  return AnimatedContainer(
+                                                    duration: const Duration(milliseconds: 180),
+                                                    decoration: BoxDecoration(
+                                                      border: Border.all(
+                                                        color: isSelected ? accentBlue : Colors.transparent,
+                                                        width: 3,
+                                                      ),
+                                                      borderRadius: BorderRadius.circular(14),
+                                                      boxShadow: [
                                                         if (isSelected)
-                                                          Container(
-                                                            color: Colors.black26,
-                                                            child: const Center(
-                                                              child: Icon(
-                                                                Icons.check_circle,
-                                                                color: Colors.white,
-                                                                size: 32,
-                                                              ),
-                                                            ),
+                                                          BoxShadow(
+                                                            color: accentBlue.withOpacity(0.25),
+                                                            blurRadius: 10,
+                                                            offset: const Offset(0, 4),
+                                                          )
+                                                        else
+                                                          BoxShadow(
+                                                            color: shadowColor,
+                                                            blurRadius: 7,
+                                                            offset: const Offset(3, 4),
                                                           ),
                                                       ],
                                                     ),
-                                                  ),
-                                                );
-                                              } else {
-                                                return Container(
-                                                  decoration: BoxDecoration(
-                                                    color: Colors.grey[300],
-                                                    borderRadius: BorderRadius.circular(12),
-                                                  ),
-                                                );
-                                              }
-                                            },
-                                          ),
-                                        );
-                                      },
+                                                    child: ClipRRect(
+                                                      borderRadius: BorderRadius.circular(12),
+                                                      child: Stack(
+                                                        fit: StackFit.expand,
+                                                        children: [
+                                                          Image.memory(
+                                                            snapshotThumb.data!,
+                                                            fit: BoxFit.cover,
+                                                          ),
+                                                          if (isSelected)
+                                                            Container(
+                                                              color: Colors.black26,
+                                                              child: const Center(
+                                                                child: Icon(
+                                                                  Icons.check_circle,
+                                                                  color: Colors.white,
+                                                                  size: 32,
+                                                                ),
+                                                              ),
+                                                            ),
+                                                        ],
+                                                      ),
+                                                    ),
+                                                  );
+                                                } else {
+                                                  return Container(
+                                                    decoration: BoxDecoration(
+                                                      color: Colors.grey[300],
+                                                      borderRadius: BorderRadius.circular(12),
+                                                    ),
+                                                  );
+                                                }
+                                              },
+                                            ),
+                                          );
+                                        },
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              }),
+                              // bottom loader when fetching more
+                              if (_isLoadingMore)
+                                const Padding(
+                                  padding: EdgeInsets.symmetric(vertical: 12),
+                                  child: Center(child: CircularProgressIndicator()),
+                                ),
+                              // hint when no more images
+                              if (!_hasMore && _allImages.isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(vertical: 16),
+                                  child: Center(
+                                    child: Text(
+                                      "Tüm resimler yüklendi (${_allImages.length})",
+                                      style: TextStyle(color: Colors.grey.shade700),
                                     ),
                                   ),
                                 ),
-                              );
-                            }),
-                          ],
+                            ],
+                          ),
                         ),
                 ),
               ],
@@ -960,13 +1166,13 @@ class PermissionRequestCard extends StatelessWidget {
                   icon: const Icon(Icons.add_photo_alternate_outlined),
                   label: const Text("Daha Fazla Fotoğraf Seç"),
                 ),
-              OutlinedButton.icon
-                ( onPressed: onOpenSettings,
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.red.shade600,
-                    side: BorderSide(color: Colors.red.shade300, width: 1.2),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+              OutlinedButton.icon(
+                onPressed: onOpenSettings,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.red.shade600,
+                  side: BorderSide(color: Colors.red.shade300, width: 1.2),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
                   ),
                   icon: const Icon(Icons.settings_outlined),
                   label: const Text("Ayarları Aç"),

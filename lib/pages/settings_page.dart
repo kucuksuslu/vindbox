@@ -1,7 +1,9 @@
-// Settings + Backup Gallery
-// - "Yedeklenenleri Görüntüle" tıklandığında tüm bucket içeriğini (all=true) yükler.
-// - Native 'listBackupFiles' artık 'all' parametresini destekliyor ve kendi pagination döngüsünü kullanıyor.
-// - UI: Pull-to-refresh ve tek seferde tüm sonuçları gösterir.
+// Settings + Backup Gallery (updated)
+// - Adds "Sil" action in the backup image sheet. Confirms with the user.
+// - Calls native method channel 'deleteFromWasabi' and removes the item from the UI on success.
+// - Handles admin/all listing keys (when file.name contains owner prefix).
+// - Preserves existing download/upload behavior.
+// - Adds direct "open" link (small button) and long-press to open presigned URL.
 
 import 'dart:io';
 import 'dart:typed_data';
@@ -484,13 +486,17 @@ class _PasswordChangeDialogState extends State<PasswordChangeDialog> {
       String msg = 'Bir hata oluştu. Tekrar deneyin.';
       switch (e.code) {
         case 'wrong-password':
-          msg = 'Mevcut şifre yanlış.'; break;
+          msg = 'Mevcut şifre yanlış.';
+          break;
         case 'weak-password':
-          msg = 'Yeni şifre çok zayıf.'; break;
+          msg = 'Yeni şifre çok zayıf.';
+          break;
         case 'requires-recent-login':
-          msg = 'Güvenlik nedeniyle tekrar oturum açmanız gerekiyor.'; break;
+          msg = 'Güvenlik nedeniyle tekrar oturum açmanız gerekiyor.';
+          break;
         case 'network-request-failed':
-          msg = 'Ağ hatası. İnternet bağlantınızı kontrol edin.'; break;
+          msg = 'Ağ hatası. İnternet bağlantınızı kontrol edin.';
+          break;
         default:
           if (e.message != null) msg = e.message!;
       }
@@ -551,14 +557,16 @@ class _ContentCardWidget extends StatelessWidget {
   final bool isLast;
   const _ContentCardWidget({required this.card, this.isLast = false});
 
-  void _openLink(String link) async {
+  void _openLink(BuildContext context, String link) async {
     if (link.isNotEmpty) {
-      final uri = Uri.parse(link);
-      if (await canLaunchUrl(uri)) {
+      final uri = Uri.tryParse(link);
+      if (uri != null && await canLaunchUrl(uri)) {
         await launchUrl(uri, mode: LaunchMode.externalApplication);
       } else {
-        if (kDebugMode) print("Link açılamadı: $link");
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Link açılamadı.')));
       }
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Link mevcut değil.')));
     }
   }
 
@@ -618,7 +626,7 @@ class _ContentCardWidget extends StatelessWidget {
                     ),
                   ),
                   if (link.isNotEmpty)
-                    IconButton(onPressed: () => _openLink(link), icon: const Icon(Icons.open_in_new, color: Colors.white)),
+                    IconButton(onPressed: () => _openLink(context, link), icon: const Icon(Icons.open_in_new, color: Colors.white)),
                 ],
               ),
             ),
@@ -633,19 +641,47 @@ class _ContentCardWidget extends StatelessWidget {
                       padding: const EdgeInsets.only(bottom: 12),
                       child: ClipRRect(
                         borderRadius: BorderRadius.circular(12),
-                        child: CachedNetworkImage(
-                          imageUrl: imageUrl,
-                          height: 160,
-                          width: double.infinity,
-                          fit: BoxFit.cover,
-                          placeholder: (c, u) => Container(
-                            color: Colors.grey.shade100,
-                            child: const Center(child: CircularProgressIndicator()),
-                          ),
-                          errorWidget: (c, u, e) => Container(
-                            height: 160,
-                            color: Colors.grey.shade100,
-                            child: const Icon(Icons.broken_image, color: Colors.grey, size: 48),
+                        child: GestureDetector(
+                          onTap: () {
+                            // ana resme tıklanınca link varsa aç, yoksa bilgilendir
+                            _openLink(context, link);
+                          },
+                          child: Stack(
+                            children: [
+                              CachedNetworkImage(
+                                imageUrl: imageUrl,
+                                height: 160,
+                                width: double.infinity,
+                                fit: BoxFit.cover,
+                                placeholder: (c, u) => Container(
+                                  color: Colors.grey.shade100,
+                                  child: const Center(child: CircularProgressIndicator()),
+                                ),
+                                errorWidget: (c, u, e) => Container(
+                                  height: 160,
+                                  color: Colors.grey.shade100,
+                                  child: const Icon(Icons.broken_image, color: Colors.grey, size: 48),
+                                ),
+                              ),
+                              // küçük "aç" ikonu sağ üstte
+                              if (link.isNotEmpty)
+                                Positioned(
+                                  top: 8,
+                                  right: 8,
+                                  child: Material(
+                                    color: Colors.black45,
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                    child: InkWell(
+                                      borderRadius: BorderRadius.circular(8),
+                                      onTap: () => _openLink(context, link),
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(6),
+                                        child: Icon(Icons.open_in_new, size: 18, color: Colors.white),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
                           ),
                         ),
                       ),
@@ -698,6 +734,7 @@ class _BackupGalleryPageState extends State<BackupGalleryPage> {
   static const _channel = MethodChannel('wasabi_upload');
   static const _listMethod = 'listBackupFiles';
   static const _uploadMethod = 'uploadToWasabi';
+  static const _deleteMethod = 'deleteFromWasabi';
 
   final List<_BackupFile> _files = [];
   bool _loading = false;
@@ -720,7 +757,13 @@ class _BackupGalleryPageState extends State<BackupGalleryPage> {
         'all': true, // TÜM bucket içeriğini getir
       });
       final list = (resp is List) ? resp : <dynamic>[];
-      final newFiles = list.map((e) => _BackupFile.fromJson(Map<dynamic, dynamic>.from(e as Map))).toList();
+      final newFiles = list.map((e) {
+        if (e is Map) {
+          return _BackupFile.fromJson(Map<dynamic, dynamic>.from(e));
+        } else {
+          return _BackupFile(name: e.toString(), thumbnailUrl: '', createdAt: '');
+        }
+      }).toList();
       if (!mounted) return;
       setState(() {
         _files
@@ -792,7 +835,7 @@ class _BackupGalleryPageState extends State<BackupGalleryPage> {
     }
 
     int success = 0;
-    for (final file in _files) {
+    for (final file in List<_BackupFile>.from(_files)) {
       if (_cancelDownloadAll) break;
       if (file.thumbnailUrl.isEmpty) continue;
       try {
@@ -852,51 +895,153 @@ class _BackupGalleryPageState extends State<BackupGalleryPage> {
     }
   }
 
+  // NEW: delete helper - handles "owner/..." keys returned when admin lists all
+  Future<bool> _deleteFileFromWasabi(_BackupFile file) async {
+    // file.name may be either "filename.jpg" (normal) or "ownerId/whatever/path.jpg" (when listing all)
+    String provided = file.name;
+    String targetUserId = widget.userId;
+    String targetFileName = provided;
+
+    if (provided.contains('/')) {
+      // If string is "ownerId/remaining/path", extract owner and file remainder.
+      final parts = provided.split('/');
+      if (parts.length >= 2) {
+        targetUserId = parts.first;
+        targetFileName = parts.sublist(1).join('/');
+      }
+    }
+
+    try {
+      final res = await _channel.invokeMethod(_deleteMethod, {
+        'userId': targetUserId,
+        'fileName': targetFileName,
+      });
+      // native returns true on success in current MainActivity implementation
+      if (res == true) {
+        return true;
+      } else {
+        return false;
+      }
+    } on PlatformException catch (e) {
+      if (kDebugMode) print('deleteFromWasabi failed: ${e.code} ${e.message}');
+      return false;
+    } catch (e) {
+      if (kDebugMode) print('deleteFromWasabi exception: $e');
+      return false;
+    }
+  }
+
+  // Bottom sheet for a given backup file (now a method so it can call setState)
   void _showImageDownloadSheet(BuildContext context, _BackupFile file) {
     const accentBlue = Color(0xFF3387F5);
+
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
-      builder: (ctx) => Padding(
-        padding: EdgeInsets.only(
-          left: 18,
-          right: 18,
-          top: 18,
-          bottom: MediaQuery.of(ctx).padding.bottom + 18,
-        ),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              AspectRatio(
-                aspectRatio: 1,
-                child: file.thumbnailUrl.isEmpty
-                    ? const Center(child: Icon(Icons.broken_image, size: 48, color: Colors.red))
-                    : CachedNetworkImage(
-                        imageUrl: file.thumbnailUrl,
-                        fit: BoxFit.contain,
-                        placeholder: (context, url) => const Center(child: CircularProgressIndicator()),
-                        errorWidget: (context, url, error) => const Center(child: Icon(Icons.error, color: Colors.red, size: 48)),
-                      ),
-              ),
-              const SizedBox(height: 18),
-              Text(_formatDate(file.createdAt), style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
-              const SizedBox(height: 14),
-              FilledButton.icon(
-                icon: const Icon(Icons.download_for_offline_rounded),
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size(double.infinity, 50),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                  backgroundColor: accentBlue,
-                ),
-                onPressed: () => _downloadImage(file),
-                label: const Text('İndir', style: TextStyle(fontWeight: FontWeight.w600)),
-              ),
-            ],
-          ),
-        ),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
       ),
+      builder: (ctx) {
+        final mq = MediaQuery.of(ctx);
+        final height = mq.size.height * 0.62;
+
+        return SafeArea(
+          top: false,
+          bottom: false,
+          child: SizedBox(
+            height: height,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 18),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    AspectRatio(
+                      aspectRatio: 1,
+                      child: file.thumbnailUrl.isEmpty
+                          ? const Center(child: Icon(Icons.broken_image, size: 48, color: Colors.red))
+                          : CachedNetworkImage(
+                              imageUrl: file.thumbnailUrl,
+                              fit: BoxFit.contain,
+                              placeholder: (context, url) => const Center(child: CircularProgressIndicator()),
+                              errorWidget: (context, url, error) => const Center(child: Icon(Icons.error, color: Colors.red, size: 48)),
+                            ),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(_formatDate(file.createdAt), style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
+                    const SizedBox(height: 14),
+                    FilledButton.icon(
+                      icon: const Icon(Icons.download_for_offline_rounded),
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(double.infinity, 50),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                        backgroundColor: accentBlue,
+                      ),
+                      onPressed: () {
+                        Navigator.of(ctx).pop();
+                        _downloadImage(file);
+                      },
+                      label: const Text('İndir', style: TextStyle(fontWeight: FontWeight.w600)),
+                    ),
+                    const SizedBox(height: 8),
+                    FilledButton.icon(
+                      icon: const Icon(Icons.delete_forever_outlined),
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(double.infinity, 50),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                        backgroundColor: Colors.red.shade600,
+                      ),
+                      onPressed: () async {
+                        final sure = await showDialog<bool>(
+                          context: ctx,
+                          builder: (confirmCtx) => AlertDialog(
+                            title: const Text('Dosyayı sil'),
+                            content: const Text('Bu dosya Wasabi depolamasından kalıcı olarak silinecek. Emin misiniz?'),
+                            actions: [
+                              TextButton(onPressed: () => Navigator.of(confirmCtx).pop(false), child: const Text('Hayır')),
+                              ElevatedButton(onPressed: () => Navigator.of(confirmCtx).pop(true), child: const Text('Evet, Sil')),
+                            ],
+                          ),
+                        );
+                        if (sure != true) return;
+
+                        // show a loading indicator while deleting
+                        showDialog(
+                          context: ctx,
+                          barrierDismissible: false,
+                          builder: (dctx) => const Center(child: CircularProgressIndicator()),
+                        );
+
+                        final success = await _deleteFileFromWasabi(file);
+
+                        Navigator.of(ctx).pop(); // remove the loading dialog
+
+                        if (success) {
+                          if (!mounted) return;
+                          setState(() {
+                            _files.removeWhere((f) => f.name == file.name && f.createdAt == file.createdAt);
+                          });
+                          Navigator.of(ctx).pop(); // close bottom sheet
+                          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Dosya başarıyla silindi.')));
+                        } else {
+                          if (!mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Dosya silinemedi.')));
+                        }
+                      },
+                      label: const Text('Sil'),
+                    ),
+                    const SizedBox(height: 10),
+                    // Open in browser button (if available)
+                
+                     
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -932,18 +1077,8 @@ class _BackupGalleryPageState extends State<BackupGalleryPage> {
         ),
         actions: [
           IconButton(tooltip: 'Yenile', icon: const Icon(Icons.refresh), onPressed: _loadAll),
-          if (!_downloadingAll && _files.isNotEmpty)
-            IconButton(tooltip: "Tümünü indir", icon: const Icon(Icons.download_for_offline_rounded), onPressed: _downloadAllImages),
           if (_downloadingAll) IconButton(tooltip: "İptal", icon: const Icon(Icons.close), onPressed: _cancelDownloadAllImages),
         ],
-      ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: _uploadFile,
-        backgroundColor: accentBlue,
-        foregroundColor: Colors.white,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        child: const Icon(Icons.file_upload),
-        tooltip: 'Yeni Yedek Yükle',
       ),
       body: Stack(
         alignment: Alignment.center,
@@ -970,7 +1105,7 @@ class _BackupGalleryPageState extends State<BackupGalleryPage> {
                   itemCount: _files.length,
                   gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                     crossAxisCount: 3,
-                    crossAxisSpacing: 14,
+                    crossAxisSpacing: 1,
                     mainAxisSpacing: 14,
                     childAspectRatio: 0.78,
                   ),
@@ -978,6 +1113,15 @@ class _BackupGalleryPageState extends State<BackupGalleryPage> {
                     final file = _files[index];
                     return GestureDetector(
                       onTap: () => _showImageDownloadSheet(context, file),
+                      onLongPress: () async {
+                        if (file.thumbnailUrl.isEmpty) return;
+                        final uri = Uri.tryParse(file.thumbnailUrl);
+                        if (uri != null && await canLaunchUrl(uri)) {
+                          await launchUrl(uri, mode: LaunchMode.externalApplication);
+                        } else {
+                          if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Link açılamadı.')));
+                        }
+                      },
                       child: _BackupThumbCard(
                         file: file,
                         accentBlue: accentBlue,
@@ -985,12 +1129,63 @@ class _BackupGalleryPageState extends State<BackupGalleryPage> {
                         formattedDate: DateFormat('dd.MM.yyyy HH:mm').format(
                           DateTime.tryParse(file.createdAt) ?? DateTime.now(),
                         ),
+                        onOpen: () async {
+                          if (file.thumbnailUrl.isEmpty) {
+                            if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Geçersiz dosya URL’si.')));
+                            return;
+                          }
+                          final uri = Uri.tryParse(file.thumbnailUrl);
+                          if (uri != null && await canLaunchUrl(uri)) {
+                            await launchUrl(uri, mode: LaunchMode.externalApplication);
+                          } else {
+                            if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Link açılamadı.')));
+                          }
+                        },
                       ),
                     );
                   },
                 ),
               ),
             ),
+          Positioned(
+            right: 16,
+            bottom: 16,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                AnimatedOpacity(
+                  duration: const Duration(milliseconds: 200),
+                  opacity: (_files.isNotEmpty && !_downloadingAll) ? 1.0 : 0.6,
+                  child: IgnorePointer(
+                    ignoring: _downloadingAll || _files.isEmpty,
+                    child: FloatingActionButton.extended(
+                      heroTag: 'downloadAllFab',
+                      onPressed: _files.isNotEmpty && !_downloadingAll ? _downloadAllImages : null,
+                      label: Text(_downloadingAll ? 'İndiriliyor...' : 'Tümünü indir'),
+                      icon: _downloadingAll ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Icon(Icons.download_for_offline_rounded),
+                      backgroundColor: Colors.white,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                AnimatedOpacity(
+                  duration: const Duration(milliseconds: 180),
+                  opacity: _downloadingAll ? 1.0 : 0.0,
+                  child: IgnorePointer(
+                    ignoring: !_downloadingAll,
+                    child: FloatingActionButton(
+                      heroTag: 'cancelDownloadFab',
+                      onPressed: _downloadingAll ? _cancelDownloadAllImages : null,
+                      backgroundColor: Colors.red.shade600,
+                      child: const Icon(Icons.close),
+                      mini: true,
+                      tooltip: 'İndiriyi iptal et',
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );
@@ -1003,11 +1198,14 @@ class _BackupThumbCard extends StatelessWidget {
   final Color accentBlue;
   final Color shadowColor;
   final String formattedDate;
+  final Future<void> Function()? onOpen;
+
   const _BackupThumbCard({
     required this.file,
     required this.accentBlue,
     required this.shadowColor,
     required this.formattedDate,
+    this.onOpen,
   });
 
   @override
@@ -1022,33 +1220,38 @@ class _BackupThumbCard extends StatelessWidget {
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+        child: Stack(
           children: [
-            Expanded(
-              child: hasUrl
-                  ? CachedNetworkImage(
-                      imageUrl: file.thumbnailUrl,
-                      fit: BoxFit.cover,
-                      placeholder: (context, url) => const Center(child: CircularProgressIndicator(strokeWidth: 2)),
-                      errorWidget: (context, url, error) => Center(child: Icon(Icons.broken_image_outlined, color: accentBlue, size: 36)),
-                    )
-                  : Center(child: Icon(Icons.broken_image_outlined, color: accentBlue, size: 36)),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  child: hasUrl
+                      ? CachedNetworkImage(
+                          imageUrl: file.thumbnailUrl,
+                          fit: BoxFit.cover,
+                          placeholder: (context, url) => const Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                          errorWidget: (context, url, error) => Center(child: Icon(Icons.broken_image_outlined, color: accentBlue, size: 36)),
+                        )
+                      : Center(child: Icon(Icons.broken_image_outlined, color: accentBlue, size: 36)),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 6),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withOpacity(0.83),
+                    borderRadius: const BorderRadius.only(bottomLeft: Radius.circular(20), bottomRight: Radius.circular(20)),
+                  ),
+                  child: Text(
+                    formattedDate,
+                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: accentBlue.withOpacity(0.9), letterSpacing: 0.2),
+                    maxLines: 1,
+                    textAlign: TextAlign.center,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
             ),
-            Container(
-              padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 6),
-              decoration: BoxDecoration(
-                color: Colors.white.withOpacity(0.83),
-                borderRadius: const BorderRadius.only(bottomLeft: Radius.circular(20), bottomRight: Radius.circular(20)),
-              ),
-              child: Text(
-                formattedDate,
-                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: accentBlue.withOpacity(0.9), letterSpacing: 0.2),
-                maxLines: 1,
-                textAlign: TextAlign.center,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
+          
           ],
         ),
       ),

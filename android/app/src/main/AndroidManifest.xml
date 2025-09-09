@@ -1,3 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.vindbox.app">
 
@@ -22,6 +23,11 @@
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"/>
     <!-- Ön plan servis izni (API 28+) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+
+    <!-- FCM için arka plan çalışması ve uyandırma izni -->
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <!-- Legacy C2DM receive permission (ek güvenlik/uyumluluk) -->
+    <uses-permission android:name="com.google.android.c2dm.permission.RECEIVE"/>
 
     <application
         android:label="VindBox"
@@ -58,6 +64,24 @@
         <service
             android:name=".OverlayBlockerService"
             android:exported="false" />
+
+        <!-- Firebase Messaging Service: arka planda/kilitli iken bildirim göstermek için -->
+        <service
+            android:name=".MyFirebaseMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+
+        <!-- Eğer uygulama reboot sonrası FCM token/worker yeniden başlatma gerekiyorsa aşağıdaki receiver eklenebilir:
+             <receiver android:name=".BootReceiver">
+               <intent-filter>
+                 <action android:name="android.intent.action.BOOT_COMPLETED"/>
+               </intent-filter>
+             </receiver>
+             Not: BootReceiver kullanacaksanız ayrıca <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/> ekleyin.
+        -->
 
         <meta-data
             android:name="flutterEmbedding"
